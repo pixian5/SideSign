@@ -117,18 +117,52 @@ public struct AppBundle: Sendable, Identifiable, Hashable, Equatable {
     }
 
     private func loadExtensions() -> Set<AppBundle> {
-        let pluginsURL = fileURL.appendingPathComponent("PlugIns")
-        guard let contents = try? FileManager.default.contentsOfDirectory(
-            at: pluginsURL,
-            includingPropertiesForKeys: nil,
+        let baseURL = fileURL.standardizedFileURL
+        let basePath = baseURL.path.hasSuffix("/") ? baseURL.path : baseURL.path + "/"
+
+        // 不再只扫描标准 PlugIns/：YouTube 等 App 会把 .appex 放在 Extensions/ 等非标准目录，
+        // 递归扫描整个 App 包，才能把这些扩展一并改名并重新签名，避免 installd 因扩展 Bundle ID 前缀不匹配拒绝安装。
+        guard let enumerator = FileManager.default.enumerator(
+            at: baseURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else {
             return []
         }
-        let extensions = contents
-            .filter { $0.pathExtension.lowercased() == "appex" }
-            .compactMap { AppBundle(fileURL: $0) }
-        return Set(extensions)
+
+        var extensions = Set<AppBundle>()
+        for case let url as URL in enumerator {
+            let canonicalURL = url.standardizedFileURL
+            let pathExtension = canonicalURL.pathExtension.lowercased()
+            let isDirectory = (try? canonicalURL.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
+            guard isDirectory else { continue }
+
+            // 跳过 framework 内部代码，以及嵌套的完整 App（例如 Watch App / App Clip），
+            // 这些不是主 App 直接托管的扩展，强行当扩展改名签名反而可能破坏其自身签名结构。
+            if pathExtension == "framework" || (pathExtension == "app" && canonicalURL.path != baseURL.path) {
+                enumerator.skipDescendants()
+                continue
+            }
+
+            guard pathExtension == "appex" else { continue }
+
+            let relativePath = canonicalURL.path.hasPrefix(basePath)
+                ? String(canonicalURL.path.dropFirst(basePath.count))
+                : canonicalURL.lastPathComponent
+            guard let bundle = AppBundle(fileURL: canonicalURL) else {
+                debugLog("[SideSign] Failed to parse app extension at \(relativePath)")
+                enumerator.skipDescendants()
+                continue
+            }
+            if extensions.insert(bundle).inserted {
+                debugLog("[SideSign] Discovered app extension \(bundle.bundleIdentifier) at \(relativePath)")
+            }
+
+            // 不再深入 .appex 内部；扩展自身嵌套的插件由签名器按内层结构处理，避免被误当成主 App 的并列扩展。
+            enumerator.skipDescendants()
+        }
+
+        return extensions
     }
 
     private func loadEntitlements() -> [String: any Sendable] {

@@ -146,7 +146,14 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
         do {
             try prepare(appBundle)
 
-            for ext in appBundle.appExtensions {
+            // 扩展发现是磁盘递归扫描，缓存结果只扫一次；按路径长度从长到短，
+            // 确保嵌套结构里优先匹配最内层扩展的 entitlements。
+            let discoveredExtensions = appBundle.appExtensions
+            let sortedExtensions = discoveredExtensions
+                .map { (bundle: $0, resolvedURL: $0.fileURL.resolvingSymlinksInPath()) }
+                .sorted { $0.resolvedURL.path.count > $1.resolvedURL.path.count }
+            debugLog("[SideSign] Discovered \(discoveredExtensions.count) app extension(s) for \(appBundle.bundleIdentifier)")
+            for ext in discoveredExtensions {
                 verboseLog("[SideSign] Found app extension: \(ext.bundleIdentifier) at \(ext.fileURL.path)")
                 try prepare(ext)
             }
@@ -174,18 +181,18 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
                         if resolved == appResolved {
                             targetType = .mainAppBundleDirectory
                             xml = entitlementsByURL[appResolved] ?? ""
-                        } else if let matchedExt = appBundle.appExtensions.first(where: { ext in
-                            let extResolved = ext.fileURL.resolvingSymlinksInPath()
+                        } else if let matched = sortedExtensions.first(where: { item in
+                            let extResolved = item.resolvedURL
                             return resolved == extResolved ||
                                    resolved.path.hasPrefix(extResolved.path + "/") ||
                                    resolved.lastPathComponent == extResolved.lastPathComponent ||
                                    resolved.deletingPathExtension().lastPathComponent == extResolved.deletingPathExtension().lastPathComponent
                         }) {
-                            let extResolved = matchedExt.fileURL.resolvingSymlinksInPath()
+                            let extResolved = matched.resolvedURL
                             if resolved == extResolved {
-                                targetType = .appExtensionBundle(identifier: matchedExt.bundleIdentifier)
+                                targetType = .appExtensionBundle(identifier: matched.bundle.bundleIdentifier)
                             } else {
-                                targetType = .appExtensionExecutable(identifier: matchedExt.bundleIdentifier)
+                                targetType = .appExtensionExecutable(identifier: matched.bundle.bundleIdentifier)
                             }
                             xml = entitlementsByURL[extResolved] ?? ""
                         } else if resolved.pathExtension.lowercased() == "framework" || resolved.path.contains(".framework") {

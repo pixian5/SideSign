@@ -6,6 +6,7 @@
 //  Copyright © 2026 SideSign. All rights reserved.
 //
 
+import Foundation
 import Testing
 @testable import SideSign
 import CodeSignKit
@@ -97,5 +98,71 @@ struct SideSignTests {
         try reader.goToFirstFile()
         let decompressed = try reader.readCurrentFile()
         #expect(decompressed == testContent)
+    }
+
+    @Test
+    func recursiveAppExtensionDiscovery() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        func makeBundle(at url: URL, bundleID: String, executable: String, packageType: String) throws {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            let plist: [String: Any] = [
+                "CFBundleIdentifier": bundleID,
+                "CFBundleExecutable": executable,
+                "CFBundleName": url.deletingPathExtension().lastPathComponent,
+                "CFBundlePackageType": packageType,
+                "CFBundleShortVersionString": "1.0",
+                "CFBundleVersion": "1",
+                "MinimumOSVersion": "15.0"
+            ]
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: url.appendingPathComponent("Info.plist"))
+            try Data("dummy".utf8).write(to: url.appendingPathComponent(executable))
+        }
+
+        let appURL = tempDir.appendingPathComponent("Test.app")
+        try makeBundle(at: appURL, bundleID: "com.example.test", executable: "Test", packageType: "APPL")
+
+        let expected: [(String, String)] = [
+            ("PlugIns/Widget.appex", "com.example.test.Widget"),
+            ("Extensions/AppMigration.appex", "com.example.test.AppMigration"),
+            ("Vendor/Sub/Custom.appex", "com.example.test.Custom"),
+            ("PlugIns/Nested.appex", "com.example.test.Nested")
+        ]
+        for (relativePath, bundleID) in expected {
+            let name = URL(fileURLWithPath: relativePath).deletingPathExtension().lastPathComponent
+            try makeBundle(
+                at: appURL.appendingPathComponent(relativePath),
+                bundleID: bundleID,
+                executable: name,
+                packageType: "XPC!"
+            )
+        }
+
+        // 不应被发现的嵌套内容：appex 内部扩展、framework 内部 appex、嵌套完整 App 里的扩展
+        try makeBundle(
+            at: appURL.appendingPathComponent("PlugIns/Nested.appex/PlugIns/Inner.appex"),
+            bundleID: "com.example.test.Nested.Inner",
+            executable: "Inner",
+            packageType: "XPC!"
+        )
+        try makeBundle(
+            at: appURL.appendingPathComponent("Frameworks/Foo.framework/PlugIns/Hidden.appex"),
+            bundleID: "com.example.test.Hidden",
+            executable: "Hidden",
+            packageType: "XPC!"
+        )
+        try makeBundle(
+            at: appURL.appendingPathComponent("Watch/WatchApp.app/PlugIns/WatchExt.appex"),
+            bundleID: "com.example.watch.WatchExt",
+            executable: "WatchExt",
+            packageType: "XPC!"
+        )
+
+        let appBundle = try #require(AppBundle(fileURL: appURL))
+        let discovered = Set(appBundle.appExtensions.map(\.bundleIdentifier))
+        let expectedIDs = Set(expected.map(\.1))
+        #expect(discovered == expectedIDs)
     }
 }
