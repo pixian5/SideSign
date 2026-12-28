@@ -317,13 +317,21 @@ public extension DeveloperPortal {
         request.httpMethod = "POST"
         request.httpBody = plistData
 
-        let headers: [String: String] = [
+        var headers: [String: String] = [
             "Content-Type": "text/x-xml-plist",
             "X-MMe-Client-Info": anisetteData.clientInfo,
             "Accept": "*/*",
             "User-Agent": h.grandSlam.userAgent,
             "Connection": "close"
         ]
+        // 2026-12-25 起 Apple 对密码交换 init/complete 增加应用标识校验：
+        // 未带任意非空应用标识时，即使账号密码正确也直接返回 -20970。
+        // 按 SideInstaller 的修复方式，仅在 init/complete 请求中补这两个头。
+        if let operation = requestParameters["o"] as? String,
+           operation == "init" || operation == "complete" {
+            headers["X-Apple-Client-App-Name"] = "SideStore"
+            headers["X-Apple-I-Client-Bundle-Id"] = "com.SideStore.SideStore"
+        }
         headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
 
         if let allHeaders = request.allHTTPHeaderFields {
